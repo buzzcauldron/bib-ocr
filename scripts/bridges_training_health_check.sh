@@ -67,6 +67,7 @@ _resolve_hist() {
 
 HIST=""
 hist_ephemeral=0
+hist_fallback=0
 if HIST="$(_resolve_hist)"; then
   note "historical-ocr root: $HIST"
 else
@@ -74,18 +75,69 @@ else
   HIST="$(mktemp -d "${TMPDIR:-/tmp}/historical-ocr-bridges-check.XXXXXX")"
   hist_ephemeral=1
   trap 'rm -rf "$HIST"' EXIT
-  git clone --depth 1 https://github.com/buzzcauldron/historical-ocr.git "$HIST"
+  clone_ok=0
+  for attempt in 1 2 3; do
+    if GIT_HTTP_VERSION=HTTP/1.1 git clone --depth 1 https://github.com/buzzcauldron/historical-ocr.git "$HIST"; then
+      clone_ok=1
+      break
+    fi
+    note "git clone attempt $attempt failed — retrying"
+    rm -rf "${HIST:?}/"* 2>/dev/null || true
+    sleep 2
+  done
+  if [[ "$clone_ok" -ne 1 ]]; then
+    note "WARN: could not shallow-clone historical-ocr — using GitHub API + raw fallback"
+    hist_fallback=1
+    rm -rf "$HIST"
+    HIST=""
+  fi
 fi
+
+_check_bridges_scripts_via_github() {
+  local api names name tmp
+  api="https://api.github.com/repos/buzzcauldron/historical-ocr/contents/scripts"
+  if ! names="$(curl -fsSL --max-time 30 "$api" | python3 -c "
+import json, sys
+for item in json.load(sys.stdin):
+    n = item.get('name', '')
+    if (n.startswith('bridges_') or n.startswith('submit_bridges_')) and n.endswith('.sh'):
+        print(n)
+")"; then
+    fail "could not list historical-ocr Bridges shell scripts via GitHub API"
+    return
+  fi
+  if [[ -z "$names" ]]; then
+    fail "no bridges_/submit_bridges_ .sh scripts found via GitHub API"
+    return
+  fi
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    tmp="$(mktemp "${TMPDIR:-/tmp}/bridges-script.XXXXXX.sh")"
+    if ! curl -fsSL --max-time 30 \
+      "https://raw.githubusercontent.com/buzzcauldron/historical-ocr/main/scripts/$name" \
+      -o "$tmp"; then
+      fail "fetch scripts/$name from GitHub raw"
+      rm -f "$tmp"
+      continue
+    fi
+    if bash -n "$tmp"; then
+      ok "$name syntax (upstream raw)"
+    else
+      fail "$name bash -n (upstream raw)"
+    fi
+    rm -f "$tmp"
+  done <<< "$names"
+}
 
 PATCH="$REPO/contrib/historical-ocr-blacknews-latest.patch"
 
 patch_verified=0
-if [[ -f "$PATCH" ]] && git -C "$HIST" apply --check "$PATCH" 2>/dev/null; then
+if [[ -n "$HIST" && -f "$PATCH" ]] && git -C "$HIST" apply --check "$PATCH" 2>/dev/null; then
   patch_verified=1
 fi
 
 # Ephemeral clone: apply contrib patch when it still applies (legacy absolute symlinks on main).
-if [[ "$hist_ephemeral" -eq 1 && "$patch_verified" -eq 1 ]]; then
+if [[ "$hist_ephemeral" -eq 1 && "$hist_fallback" -eq 0 && "$patch_verified" -eq 1 ]]; then
   git -C "$HIST" apply "$PATCH"
   note "applied contrib patch to ephemeral historical-ocr clone (portable benchmark symlink)"
 fi
@@ -106,17 +158,24 @@ _absolute_blacknews_ok() {
   return 1
 }
 
-for f in "$HIST"/scripts/bridges_* "$HIST"/scripts/submit_bridges_*; do
-  [[ -f "$f" ]] || continue
-  if bash -n "$f"; then
-    ok "$(basename "$f") syntax"
-  else
-    fail "$(basename "$f") bash -n"
-  fi
-done
+if [[ "$hist_fallback" -eq 1 ]]; then
+  _check_bridges_scripts_via_github
+else
+  for f in "$HIST"/scripts/bridges_* "$HIST"/scripts/submit_bridges_*; do
+    [[ -f "$f" ]] || continue
+    if bash -n "$f"; then
+      ok "$(basename "$f") syntax"
+    else
+      fail "$(basename "$f") bash -n"
+    fi
+  done
+fi
 
-BN="$HIST/data/benchmarks/blacknews_latest"
-if [[ -L "$BN" ]]; then
+BN=""
+if [[ -n "$HIST" ]]; then
+  BN="$HIST/data/benchmarks/blacknews_latest"
+fi
+if [[ -n "$BN" && -L "$BN" ]]; then
   target="$(readlink "$BN")"
   if [[ "$target" == /* ]]; then
     note "blacknews_latest is absolute ($target) — breaks Linux/Bridges clones"
@@ -131,10 +190,12 @@ if [[ -L "$BN" ]]; then
     # Remediated checkout (or ephemeral clone after apply): treat like patch_verified for upstream warn-only.
     patch_verified=1
   fi
-elif [[ -e "$BN" ]]; then
+elif [[ -n "$BN" && -e "$BN" ]]; then
   ok "blacknews_latest present"
-else
+elif [[ -n "$BN" ]]; then
   note "WARN: blacknews_latest missing (benchmark only)"
+elif [[ "$hist_fallback" -eq 1 ]]; then
+  note "skipped local blacknews_latest (no clone) — relying on upstream check below"
 fi
 
 _check_upstream_blacknews() {
