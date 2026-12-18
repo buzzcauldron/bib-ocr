@@ -57,7 +57,7 @@ Pipeline orchestration is covered with **mocked stages** (no real PDF/OCR). Full
 bash scripts/bridges_training_health_check.sh
 ```
 
-The script runs **bib-ocr pytest**, **`bash -n`** on Bridges scripts (cloning historical-ocr when needed), and verifies `data/benchmarks/blacknews_latest` is a **relative** symlink in the checkout under test. On an **ephemeral** clone it still applies `contrib/historical-ocr-blacknews-latest.patch` when that patch applies to `main` (legacy macOS absolute symlinks). It also checks **GitHub `main`** via `raw.githubusercontent.com` (so a patched local clone cannot mask a broken upstream). Upstream `main` already uses a relative `blacknews_latest`; the contrib patch is kept for older checkouts. Set `BRIDGES_CHECK_STRICT_BLACKNEWS=1` to **exit 1** while upstream still has an absolute symlink, or `BRIDGES_CHECK_ALLOW_ABSOLUTE_BLACKNEWS=1` to warn only.
+The script runs **bib-ocr pytest**, **`bash -n`** on Bridges scripts (cloning historical-ocr when needed, with retries and a GitHub API/raw fallback if `git clone` fails), and verifies `data/benchmarks/blacknews_latest` is a **relative** symlink in the checkout under test. On an **ephemeral** clone it still applies `contrib/historical-ocr-blacknews-latest.patch` when that patch applies to `main` (legacy macOS absolute symlinks). It also checks **GitHub `main`** via `raw.githubusercontent.com` (so a patched local clone cannot mask a broken upstream). Upstream `main` already uses a relative `blacknews_latest`; the contrib patch is kept for older checkouts. Set `BRIDGES_CHECK_STRICT_BLACKNEWS=1` to **exit 1** while upstream still has an absolute symlink, or `BRIDGES_CHECK_ALLOW_ABSOLUTE_BLACKNEWS=1` to warn only.
 
 To fix a local historical-ocr checkout:
 
