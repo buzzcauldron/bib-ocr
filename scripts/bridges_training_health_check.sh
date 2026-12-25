@@ -15,6 +15,7 @@
 #                                            patch applies cleanly)
 #   BRIDGES_CHECK_ALLOW_ABSOLUTE_BLACKNEWS=1 treat absolute blacknews_latest as warn-only
 #                                            (including when contrib patch no longer applies)
+#   BRIDGES_CHECK_CLONE_TIMEOUT_SEC=120      per-attempt timeout for shallow historical-ocr clone
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -76,13 +77,20 @@ else
   hist_ephemeral=1
   trap 'rm -rf "$HIST"' EXIT
   clone_ok=0
+  clone_timeout="${BRIDGES_CHECK_CLONE_TIMEOUT_SEC:-120}"
   for attempt in 1 2 3; do
-    if GIT_HTTP_VERSION=HTTP/1.1 git clone --depth 1 https://github.com/buzzcauldron/historical-ocr.git "$HIST"; then
+    rm -rf "${HIST:?}/"* 2>/dev/null || true
+    rm -rf "${HIST:?}/.git" 2>/dev/null || true
+    if timeout "$clone_timeout" env GIT_HTTP_VERSION=HTTP/1.1 \
+      git clone --depth 1 --filter=blob:none --sparse \
+      https://github.com/buzzcauldron/historical-ocr.git "$HIST" \
+      && git -C "$HIST" sparse-checkout set scripts data/benchmarks; then
       clone_ok=1
       break
     fi
-    note "git clone attempt $attempt failed — retrying"
+    note "git clone attempt $attempt failed (timeout ${clone_timeout}s or sparse checkout) — retrying"
     rm -rf "${HIST:?}/"* 2>/dev/null || true
+    rm -rf "${HIST:?}/.git" 2>/dev/null || true
     sleep 2
   done
   if [[ "$clone_ok" -ne 1 ]]; then
